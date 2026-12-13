@@ -7,6 +7,11 @@ New:
 - Wayland: global shortcuts work everywhere where the desktop has the shortcut
   portal, such as KDE Plasma. The keys come from the settings; the desktop may
   ask to confirm them.
+- Editor: an eyedropper (`I`) takes a colour from the image.
+- Editor: easier navigation in a zoomed image, with an overview in the corner,
+  panning with the right mouse button, the arrow keys or `Shift` + wheel, and
+  zoom buttons in the status bar. The image can no longer be moved out of
+  sight.
 
 ## 0.5.3
 

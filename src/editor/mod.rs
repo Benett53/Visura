@@ -20,7 +20,7 @@ use egui::{
 
 use crate::config::Format;
 use crate::platform::Image;
-use crate::ui::canvas::View;
+use crate::ui::canvas::{View, WHEEL_STEP};
 use crate::ui::theme::Palette;
 use model::{Annotation, Doc, History, Shape, Style, Tool};
 use render::Mapping;
@@ -197,6 +197,10 @@ pub struct Editor {
     history: History,
     pub settings: Settings,
     view: View,
+    /// The canvas of the last frame, for the zoom buttons.
+    area: Rect,
+    /// The next click takes a colour from the image.
+    picking: bool,
     region: Rect,
     gesture: Option<Gesture>,
     selected: Option<usize>,
@@ -216,6 +220,12 @@ pub struct Editor {
     show_keys: bool,
     /// A short message in the status bar: text, error or not, and since when.
     message: Option<(String, bool, std::time::Instant)>,
+}
+
+/// A colour as `#RRGGBB`.
+fn hex(colour: Color32) -> String {
+    let [r, g, b, _] = colour.to_array();
+    format!("#{r:02X}{g:02X}{b:02X}")
 }
 
 fn hash_of(value: impl Hash) -> u64 {
@@ -308,6 +318,8 @@ impl Editor {
             history: History::default(),
             settings,
             view: View::default(),
+            area: Rect::NOTHING,
+            picking: false,
             region: full,
             gesture: None,
             selected: None,
@@ -418,6 +430,7 @@ impl Editor {
 
     fn set_tool(&mut self, tool: Tool) {
         self.finish_text();
+        self.picking = false;
         if tool != Tool::Select {
             self.select(None);
         }
@@ -511,6 +524,81 @@ impl Editor {
             self.doc.crop = None;
         }
         self.crop_draft = None;
+    }
+
+    // ----------------------------------------------------------- colours --
+
+    /// The colour of the original image at an image point inside the region
+    /// on screen.
+    fn colour_at(&self, p: Pos2) -> Option<Color32> {
+        if !self.region.contains(p) || p.x < 0.0 || p.y < 0.0 {
+            return None;
+        }
+        let (x, y) = (p.x as u32, p.y as u32);
+        if x >= self.base.width || y >= self.base.height {
+            return None;
+        }
+        let [r, g, b, _] = self.base.pixel(x, y);
+        Some(Color32::from_rgb(r, g, b))
+    }
+
+    /// Give a picked colour to the current tool, or to the clipboard where
+    /// the tool has no colour or a code was asked for.
+    fn take_colour(&mut self, ctx: &egui::Context, colour: Color32, as_code: bool) {
+        let code = hex(colour);
+        let tool = self.active_tool();
+        if !as_code && tool.uses().color {
+            self.settings.style_mut(tool).color = colour;
+            self.apply_settings_to_selection();
+            self.flash(format!("Colour {code}"), false);
+        } else {
+            ctx.copy_text(code.clone());
+            self.flash(format!("{code} copied"), false);
+        }
+    }
+
+    /// While picking: the colour under the pointer, and the click taking it.
+    fn pick(&mut self, ui: &egui::Ui, response: &egui::Response, map: &Mapping, palette: &Palette) {
+        let Some(screen) = response.hover_pos() else {
+            return;
+        };
+        let Some(colour) = self.colour_at(map.image_pos(screen)) else {
+            return;
+        };
+        let painter = ui.painter();
+        let area = response.rect;
+        let size = vec2(96.0, 28.0);
+        // Beside the pointer, on whichever side has room.
+        let mut at = screen + vec2(16.0, 16.0);
+        if at.x + size.x > area.max.x {
+            at.x = screen.x - 16.0 - size.x;
+        }
+        if at.y + size.y > area.max.y {
+            at.y = screen.y - 16.0 - size.y;
+        }
+        let card = Rect::from_min_size(at, size);
+        painter.rect_filled(card, 5.0, palette.panel);
+        painter.rect_stroke(
+            card,
+            5.0,
+            Stroke::new(1.0, palette.line),
+            egui::StrokeKind::Inside,
+        );
+        let swatch = Rect::from_min_size(card.min + vec2(5.0, 5.0), Vec2::splat(18.0));
+        painter.rect_filled(swatch, 3.0, colour);
+        painter.text(
+            pos2(swatch.max.x + 7.0, card.center().y),
+            egui::Align2::LEFT_CENTER,
+            hex(colour),
+            FontId::monospace(12.0),
+            palette.text,
+        );
+
+        let as_code = response.secondary_clicked();
+        if response.clicked() || as_code {
+            self.take_colour(ui.ctx(), colour, as_code);
+            self.picking = false;
+        }
     }
 
     // ------------------------------------------------------------- output --
@@ -636,6 +724,8 @@ impl Editor {
         let (mut escape, mut enter, mut help) = (false, false, false);
         let mut width = 0.0;
         let mut swatch = None;
+        let mut pick = false;
+        let mut arrows = Vec2::ZERO;
         ctx.input(|i| {
             let m = i.modifiers;
             for t in Tool::ALL {
@@ -653,6 +743,19 @@ impl Editor {
             escape = i.key_pressed(Key::Escape);
             enter = i.key_pressed(Key::Enter);
             help = i.key_pressed(Key::F1);
+            pick = !m.any() && i.key_pressed(Key::I);
+            // The view moves towards the arrow, further with Shift.
+            let step = if m.shift { 320.0 } else { 64.0 };
+            for (key, direction) in [
+                (Key::ArrowLeft, vec2(1.0, 0.0)),
+                (Key::ArrowRight, vec2(-1.0, 0.0)),
+                (Key::ArrowUp, vec2(0.0, 1.0)),
+                (Key::ArrowDown, vec2(0.0, -1.0)),
+            ] {
+                if i.key_pressed(key) {
+                    arrows += direction * step;
+                }
+            }
             if i.key_pressed(Key::OpenBracket) {
                 width -= 1.0;
             }
@@ -678,6 +781,13 @@ impl Editor {
 
         if let Some(t) = tool {
             self.set_tool(t);
+        }
+        if pick {
+            self.picking = !self.picking;
+        }
+        if arrows != Vec2::ZERO && !self.view.is_fit() {
+            let ppp = ctx.pixels_per_point();
+            self.view.pan(self.area, self.region.size(), ppp, arrows);
         }
         if undo {
             self.undo();
@@ -725,7 +835,9 @@ impl Editor {
             }
         }
         if escape {
-            if self.gesture.is_some() {
+            if self.picking {
+                self.picking = false;
+            } else if self.gesture.is_some() {
                 self.gesture = None;
             } else if self.crop_draft.is_some() && self.settings.tool == Tool::Crop {
                 self.crop_draft = None;
@@ -802,6 +914,7 @@ impl Editor {
     /// The settings of one tool, only those that mean something for it.
     fn style_controls(&mut self, ui: &mut egui::Ui, palette: &Palette, tool: Tool) {
         let uses = tool.uses();
+        let mut picking = self.picking;
         let muted = palette.muted;
         let label = |ui: &mut egui::Ui, text: &str| {
             ui.label(RichText::new(text).color(muted));
@@ -831,6 +944,8 @@ impl Editor {
                 egui::color_picker::Alpha::Opaque,
             )
             .on_hover_text("Any colour");
+            ui.toggle_value(&mut picking, "Pick")
+                .on_hover_text("Take a colour from the image (I)");
             ui.separator();
         }
         if uses.width {
@@ -952,6 +1067,7 @@ impl Editor {
         if uses.round {
             ui.checkbox(&mut style.round, "Round");
         }
+        self.picking = picking;
     }
 
     fn crop_controls(&mut self, ui: &mut egui::Ui, palette: &Palette) {
@@ -1041,9 +1157,13 @@ impl Editor {
                     palette.accent
                 })),
                 None => ui.label(
-                    RichText::new(self.settings.tool.hint())
-                        .size(12.0)
-                        .color(palette.muted),
+                    RichText::new(if self.picking {
+                        "Click takes the colour, right click copies its code, Esc cancels."
+                    } else {
+                        self.settings.tool.hint()
+                    })
+                    .size(12.0)
+                    .color(palette.muted),
                 ),
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1053,8 +1173,38 @@ impl Editor {
                         .size(12.0)
                         .color(palette.muted),
                 );
+                ui.separator();
+                self.zoom_controls(ui, palette);
             });
         });
+    }
+
+    /// Laid out from the right: 100 %, fit, and the zoom with its steps.
+    fn zoom_controls(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        if !self.area.is_positive() {
+            return;
+        }
+        let (area, size, ppp) = (self.area, self.region.size(), ui.ctx().pixels_per_point());
+        let percent = self.view.percent(area, size, ppp);
+        if ui.small_button("1:1").on_hover_text("Ctrl+1").clicked() {
+            self.view.actual_size(area, size, ppp, area.center());
+        }
+        if ui.small_button("Fit").on_hover_text("Ctrl+0").clicked() {
+            self.view.fit();
+        }
+        if ui.small_button("+").on_hover_text("Ctrl+Plus").clicked() {
+            self.view
+                .zoom_by(area, size, ppp, WHEEL_STEP, area.center());
+        }
+        ui.label(
+            RichText::new(format!("{percent:.0} %"))
+                .size(12.0)
+                .color(palette.muted),
+        );
+        if ui.small_button("−").on_hover_text("Ctrl+Minus").clicked() {
+            self.view
+                .zoom_by(area, size, ppp, 1.0 / WHEEL_STEP, area.center());
+        }
     }
 
     // ------------------------------------------------------------- canvas --
@@ -1082,6 +1232,7 @@ impl Editor {
             self.region = region;
             self.view.fit();
         }
+        self.area = area;
         let space = ctx.input(|i| i.key_down(Key::Space)) && self.editing.is_none();
         crate::ui::viewer::navigate(
             ui,
@@ -1092,9 +1243,24 @@ impl Editor {
             ppp,
             false,
         );
-        if space && response.dragged_by(egui::PointerButton::Primary) {
+        if (space && response.dragged_by(egui::PointerButton::Primary))
+            || response.dragged_by(egui::PointerButton::Secondary)
+        {
             self.view
                 .pan(area, region.size(), ppp, response.drag_delta());
+        }
+        // The view works in coordinates of the region, from its own corner.
+        self.view.keep_on_image(region.size());
+        // Placed over the canvas, so that a click on it does not draw.
+        let overview = self.overview_rect(area, ppp).map(|rect| {
+            let id = egui::Id::new("visura-editor-overview");
+            (rect, ui.interact(rect, id, Sense::click_and_drag()))
+        });
+        if let Some((rect, overview)) = &overview
+            && let Some(p) = overview.interact_pointer_pos()
+        {
+            let at = (p - rect.min) / rect.size() * region.size();
+            self.view.look_at(at.to_pos2());
         }
         let map = self.mapping(area, ppp);
 
@@ -1103,7 +1269,9 @@ impl Editor {
         } else if matches!(self.gesture, Some(Gesture::Pan)) {
             self.gesture = None;
         }
-        self.pointer(&ctx, &response, &map);
+        if !self.picking {
+            self.pointer(&ctx, &response, &map);
+        }
 
         // ---- paint
         let painter = ui.painter_at(area);
@@ -1193,11 +1361,21 @@ impl Editor {
         if self.settings.tool == Tool::Crop {
             self.paint_crop(&painter, &map, palette);
         }
+        if let Some((rect, _)) = &overview {
+            self.paint_overview(&painter, *rect, area, &map, palette);
+        }
+        if self.picking {
+            self.pick(ui, &response, &map, palette);
+        }
 
         // ---- cursor
         if response.hovered() {
-            let icon = if space || matches!(self.gesture, Some(Gesture::Pan)) {
+            let icon = if response.dragged_by(egui::PointerButton::Secondary) {
+                CursorIcon::Grabbing
+            } else if space || matches!(self.gesture, Some(Gesture::Pan)) {
                 CursorIcon::Grab
+            } else if self.picking {
+                CursorIcon::Crosshair
             } else {
                 match self.settings.tool {
                     Tool::Select => {
@@ -1220,6 +1398,52 @@ impl Editor {
         if self.editing.is_some() || self.gesture.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
+    }
+
+    /// Where the small map of the whole image goes: the lower right corner,
+    /// and only while part of the image is out of sight.
+    fn overview_rect(&self, area: Rect, ppp: f32) -> Option<Rect> {
+        let size = self.region.size();
+        let shown = size * self.view.scale(area, size, ppp);
+        if shown.x <= area.width() + 1.0 && shown.y <= area.height() + 1.0 {
+            return None;
+        }
+        let limit = vec2(180.0, 140.0);
+        let small = size * (limit.x / size.x).min(limit.y / size.y);
+        let small = small.max(Vec2::splat(12.0));
+        Some(Rect::from_min_size(
+            area.max - small - Vec2::splat(12.0),
+            small,
+        ))
+    }
+
+    fn paint_overview(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        area: Rect,
+        map: &Mapping,
+        palette: &Palette,
+    ) {
+        let full = self.full().size();
+        let uv = Rect::from_min_max(
+            (self.region.min.to_vec2() / full).to_pos2(),
+            (self.region.max.to_vec2() / full).to_pos2(),
+        );
+        painter.rect_filled(rect.expand(3.0), 4.0, palette.panel);
+        painter.image(self.texture.id(), rect, uv, Color32::WHITE);
+        // The part of the image on screen.
+        let visible = Rect::from_min_max(map.image_pos(area.min), map.image_pos(area.max));
+        let to_small =
+            |p: Pos2| rect.min + (p - self.region.min) / self.region.size() * rect.size();
+        let frame =
+            Rect::from_min_max(to_small(visible.min), to_small(visible.max)).intersect(rect);
+        painter.rect_stroke(
+            frame,
+            0.0,
+            Stroke::new(1.5, palette.accent),
+            egui::StrokeKind::Inside,
+        );
     }
 
     fn paint_spotlight(
@@ -1741,8 +1965,12 @@ impl Editor {
                                     ("1 – 8", "Colour"),
                                     ("[  ]", "Thinner / thicker, smaller / larger text"),
                                     ("Shift", "Square, circle, 45° lines"),
-                                    ("Space + drag", "Move the view (also middle mouse)"),
+                                    ("I", "Take a colour from the image"),
+                                    ("Right drag", "Move the view (also middle mouse)"),
+                                    ("Space + drag", "Move the view"),
+                                    ("Arrows", "Move the view, further with Shift"),
                                     ("Wheel", "Zoom"),
+                                    ("Shift + wheel", "Move sideways"),
                                     ("Ctrl+0 / Ctrl+1", "Fit / actual size"),
                                     ("Del", "Remove the selection"),
                                     ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
@@ -1796,6 +2024,188 @@ mod tests {
         let text = toml::to_string(&config).unwrap();
         let back: crate::config::Config = toml::from_str(&text).unwrap();
         assert!(Settings::from_prefs(&back.editor) == settings);
+    }
+
+    /// An editor on a generated image, driven without a window.
+    struct Bench {
+        ctx: egui::Context,
+        editor: Editor,
+        palette: Palette,
+        time: f64,
+    }
+
+    impl Bench {
+        /// The left half of the image is red, the right half blue.
+        fn new(name: &str, width: u32, height: u32) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("visura-{name}-{}.png", std::process::id()));
+            image::RgbaImage::from_fn(width, height, |x, _| {
+                if x < width / 2 {
+                    image::Rgba([200, 10, 20, 255])
+                } else {
+                    image::Rgba([10, 20, 200, 255])
+                }
+            })
+            .save(&path)
+            .unwrap();
+            let ctx = egui::Context::default();
+            let editor = Editor::open(&ctx, path.clone(), Settings::default(), 90).unwrap();
+            let _ = std::fs::remove_file(path);
+            let mut bench = Self {
+                ctx,
+                editor,
+                palette: crate::ui::theme::palette(
+                    crate::config::Theme::Dark,
+                    crate::config::Accent::Blue,
+                ),
+                time: 0.0,
+            };
+            bench.frame(Vec::new());
+            bench.frame(Vec::new());
+            bench
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.5;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let editor = &mut self.editor;
+            let palette = &self.palette;
+            let mut output = self.ctx.run_ui(input, |ui| {
+                editor.ui(ui, palette);
+            });
+            output.textures_delta.clear();
+        }
+
+        fn button(&mut self, at: Pos2, button: egui::PointerButton, pressed: bool) {
+            self.frame(vec![Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2, button: egui::PointerButton) {
+            self.frame(vec![Event::PointerMoved(from)]);
+            self.button(from, button, true);
+            self.frame(vec![Event::PointerMoved(from.lerp(to, 0.5))]);
+            self.frame(vec![Event::PointerMoved(to)]);
+            self.button(to, button, false);
+            self.frame(Vec::new());
+        }
+
+        fn click(&mut self, at: Pos2, button: egui::PointerButton) {
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.button(at, button, true);
+            self.button(at, button, false);
+            self.frame(Vec::new());
+        }
+
+        fn key(&mut self, key: Key) {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }]);
+            self.frame(Vec::new());
+        }
+
+        /// The image point in the middle of the canvas.
+        fn middle(&self) -> Pos2 {
+            let area = self.editor.area;
+            self.editor
+                .mapping(area, self.ctx.pixels_per_point())
+                .image_pos(area.center())
+        }
+    }
+
+    #[test]
+    fn the_eyedropper_gives_the_tool_the_colour_under_the_pointer() {
+        let mut bench = Bench::new("pick", 200, 100);
+        let area = bench.editor.area;
+        let left = area.center() - vec2(50.0, 0.0);
+        bench.key(Key::I);
+        assert!(bench.editor.picking);
+        bench.click(left, egui::PointerButton::Primary);
+        assert!(!bench.editor.picking);
+        let colour = Color32::from_rgb(200, 10, 20);
+        assert_eq!(bench.editor.settings.style(Tool::Rectangle).color, colour);
+        // The click picked and did not draw.
+        assert!(bench.editor.doc.items.is_empty());
+        bench.key(Key::I);
+        bench.key(Key::Escape);
+        assert!(!bench.editor.picking);
+        // Off again, the same drag draws with the picked colour.
+        bench.drag(
+            left,
+            area.center() + vec2(0.0, 30.0),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(bench.editor.doc.items.len(), 1);
+        assert_eq!(bench.editor.doc.items[0].style.color, colour);
+    }
+
+    #[test]
+    fn a_zoomed_image_can_be_moved_around_without_drawing() {
+        let mut bench = Bench::new("pan", 4000, 3000);
+        let area = bench.editor.area;
+        let size = vec2(4000.0, 3000.0);
+        assert!(bench.editor.overview_rect(area, 1.0).is_none());
+        bench
+            .editor
+            .view
+            .actual_size(area, size, 1.0, area.center());
+        bench.frame(Vec::new());
+
+        let before = bench.middle();
+        bench.drag(
+            area.center(),
+            area.center() + vec2(-100.0, -60.0),
+            egui::PointerButton::Secondary,
+        );
+        assert!((bench.middle() - before - vec2(100.0, 60.0)).length() < 1.0);
+
+        let before = bench.middle();
+        bench.key(Key::ArrowRight);
+        assert!((bench.middle() - before - vec2(64.0, 0.0)).length() < 1.0);
+
+        // Shift and the wheel move sideways and do not zoom.
+        let before = bench.middle();
+        let shift = egui::Modifiers::SHIFT;
+        bench.frame(vec![Event::PointerMoved(area.center())]);
+        bench.frame(vec![
+            Event::ModifiersChanged(shift),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, -1.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: shift,
+            },
+        ]);
+        bench.frame(vec![Event::ModifiersChanged(Default::default())]);
+        assert!((bench.middle() - before - vec2(64.0, 0.0)).length() < 1.0);
+        assert_eq!(bench.editor.view.percent(area, size, 1.0), 100.0);
+
+        // A click in the overview jumps there.
+        let overview = bench.editor.overview_rect(area, 1.0).unwrap();
+        bench.click(
+            overview.min + overview.size() * 0.25,
+            egui::PointerButton::Primary,
+        );
+        assert!((bench.middle() - pos2(1000.0, 750.0)).length() < 30.0);
+        assert!(bench.editor.doc.items.is_empty());
+    }
+
+    #[test]
+    fn colour_codes_read_as_on_the_web() {
+        assert_eq!(hex(Color32::from_rgb(0, 9, 255)), "#0009FF");
     }
 
     #[test]

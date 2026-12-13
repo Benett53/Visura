@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Align, Key, Layout, RichText, Sense, TextureOptions, Vec2};
+use egui::{Align, Key, Layout, RichText, Sense, TextureOptions, Vec2, vec2};
 
 use super::canvas::{View, WHEEL_STEP};
 use super::theme::Palette;
@@ -228,7 +228,7 @@ pub fn navigate(
     primary_pans: bool,
 ) {
     let pointer = response.hover_pos().unwrap_or(area.center());
-    let (notches, keys) = ui.input(|i| {
+    let (notches, sideways, keys) = ui.input(|i| {
         // The viewer takes plain keys; in the editor they pick tools and
         // colours, so zooming there wants Ctrl.
         let wanted = i.modifiers.command != primary_pans;
@@ -242,20 +242,29 @@ pub fn navigate(
         // Wheel notches straight from the events: egui's own scroll delta is
         // smoothed over several frames and turns Ctrl+wheel into a zoom of
         // its own.
-        let notches: f32 = i
+        let turned: Vec2 = i
             .events
             .iter()
             .map(|e| match e {
                 egui::Event::MouseWheel { unit, delta, .. } => match unit {
-                    egui::MouseWheelUnit::Point => delta.y / 50.0,
-                    egui::MouseWheelUnit::Line => delta.y,
-                    egui::MouseWheelUnit::Page => delta.y * 10.0,
+                    egui::MouseWheelUnit::Point => *delta / 50.0,
+                    egui::MouseWheelUnit::Line => *delta,
+                    egui::MouseWheelUnit::Page => *delta * 10.0,
                 },
-                _ => 0.0,
+                _ => Vec2::ZERO,
             })
-            .sum();
-        (notches, keys)
+            .fold(Vec2::ZERO, |sum, delta| sum + delta);
+        // In the editor, Shift turns the wheel into sideways movement. Some
+        // systems swap the axis themselves, so both are counted.
+        if !primary_pans && i.modifiers.shift {
+            (0.0, turned.x + turned.y, keys)
+        } else {
+            (turned.y, 0.0, keys)
+        }
     });
+    if response.hovered() && sideways != 0.0 {
+        view.pan(area, size, ppp, vec2(sideways * 64.0, 0.0));
+    }
     if response.hovered() && notches != 0.0 {
         view.zoom_by(area, size, ppp, WHEEL_STEP.powf(notches), pointer);
     }

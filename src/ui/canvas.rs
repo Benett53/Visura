@@ -99,6 +99,20 @@ impl View {
         self.scale = Some(s);
     }
 
+    /// Put an image point in the middle of the area, keeping the zoom. A
+    /// fitted view already shows everything and stays as it is.
+    pub fn look_at(&mut self, p: Pos2) {
+        if self.scale.is_some() {
+            self.center = p;
+        }
+    }
+
+    /// Keep the middle of the area on the image, so that it cannot be pushed
+    /// out of sight.
+    pub fn keep_on_image(&mut self, size: Vec2) {
+        self.center = self.center.clamp(Pos2::ZERO, size.to_pos2());
+    }
+
     /// The zoom as the user thinks of it: 100 % is one image pixel per screen
     /// pixel.
     pub fn percent(&self, area: Rect, size: Vec2, ppp: f32) -> f32 {
@@ -206,6 +220,24 @@ mod tests {
         // And back to screen gives the anchor again.
         let back = view.screen_pos(area(), size, 1.0, after);
         assert!((back - anchor).length() < 1e-3);
+    }
+
+    #[test]
+    fn the_image_cannot_be_pushed_out_of_sight() {
+        let mut view = View::default();
+        let size = vec2(1600.0, 1200.0);
+        view.actual_size(area(), size, 1.0, area().center());
+        view.pan(area(), size, 1.0, vec2(-5000.0, 5000.0));
+        view.keep_on_image(size);
+        assert_eq!(
+            view.image_pos(area(), size, 1.0, area().center()),
+            pos2(1600.0, 0.0)
+        );
+        view.look_at(pos2(800.0, 600.0));
+        assert_eq!(
+            view.image_pos(area(), size, 1.0, area().center()),
+            pos2(800.0, 600.0)
+        );
     }
 
     #[test]

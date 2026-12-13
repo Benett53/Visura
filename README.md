@@ -186,10 +186,11 @@ Every tool keeps its own settings, and they are remembered between runs:
 | Action | How |
 |---|---|
 | Colour | `1` – `8`, or the swatches |
+| Colour from the image | `I` or `Pick`, then click; right click copies the code |
 | Thinner, thicker | `[` `]` |
 | Square, circle, 45° | Hold `Shift` |
-| Zoom | Mouse wheel, `Ctrl+0` fit, `Ctrl+1` actual size |
-| Pan | Middle mouse, or `Space` and drag |
+| Zoom | Mouse wheel, `Ctrl+0` fit, `Ctrl+1` actual size, or the buttons in the status bar |
+| Pan | Drag with the right or middle mouse button, `Space` and drag, arrow keys, `Shift` + wheel, or the overview in the corner |
 | Undo, redo | `Ctrl+Z`, `Ctrl+Y` |
 | Copy the result | `Ctrl+C` |
 | Save over the file | `Ctrl+S` |
