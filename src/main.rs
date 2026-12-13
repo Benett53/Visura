@@ -45,6 +45,7 @@ Options:
 
 Environment:
   VISURA_CONFIG=<path>   use a different configuration file
+  VISURA_NO_PORTAL=1     Wayland: leave the desktop's shortcuts alone
 ";
 
 /// The value of `--shot`, as `--shot region` or `--shot=region`.

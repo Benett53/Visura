@@ -118,6 +118,7 @@ Flags:
 
 - `--background` starts without a window
 - `VISURA_CONFIG=<path>` uses a different configuration file
+- `VISURA_NO_PORTAL=1` on Wayland leaves the desktop's shortcuts alone
 
 ## Where the files go
 
@@ -295,9 +296,17 @@ into it.
 | Window | yes, via KWin | yes, via `gnome-screenshot -w` | yes, via the compositor |
 | Window outlines in the overlay | yes | no | yes |
 
-Global shortcuts only reach Visura while an X11 window has the keyboard. Bind
-the keys in the desktop's keyboard settings instead: the menu entry from
-`visura --install` has the actions "Capture region", "Capture window" and
+Global shortcuts go through the desktop's shortcut portal
+(`org.freedesktop.portal.GlobalShortcuts`, available on KDE Plasma among
+others). The desktop owns the keys: Visura proposes the ones from its settings,
+the desktop may ask for confirmation, and the settings screen shows what each
+action is really bound to. A key already used for something else has to be
+freed in the desktop's settings first. The portal needs the menu entry from
+`visura --install`.
+
+Without the portal, Visura's own shortcuts only fire while an X11 window has
+the keyboard. Bind the keys in the desktop's keyboard settings instead: the
+same menu entry has the actions "Capture region", "Capture window" and
 "Capture screen", which KDE lists under Visura in its shortcut settings.
 Anywhere else a shortcut that runs `visura --shot region` (or `window`,
 `screen`) does the same; it hands the request to the running Visura.

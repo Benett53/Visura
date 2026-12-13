@@ -240,6 +240,7 @@ impl App {
 
     fn shortcut_section(&mut self, ui: &mut egui::Ui, palette: &theme::Palette) {
         section(ui, palette, "Shortcuts", |ui| {
+            let desktop = self.hotkeys.desktop_state();
             let mut keys = self.draft.hotkeys.clone();
             let mut recording = self.recording;
             let mut stop = false;
@@ -268,6 +269,13 @@ impl App {
                         value.clear();
                         recording = None;
                         stop = true;
+                    }
+                    if desktop.active && !value.is_empty() {
+                        let text = match desktop.trigger(action.id()) {
+                            Some(trigger) => format!("Desktop: {trigger}"),
+                            None => "No key on the desktop".to_string(),
+                        };
+                        ui.label(RichText::new(text).color(palette.muted).size(11.5));
                     }
                 });
 
@@ -307,7 +315,21 @@ impl App {
                     .color(palette.muted)
                     .size(11.5),
             );
-            if crate::platform::is_wayland() {
+            if desktop.active {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "The desktop holds these shortcuts. The keys set here are proposed \
+                         to it, and it may ask you to confirm them. A key it already uses \
+                         for something else has to be freed in its settings.",
+                    )
+                    .color(palette.muted)
+                    .size(11.5),
+                );
+                if desktop.can_configure && ui.button("Open desktop settings").clicked() {
+                    self.hotkeys.configure_on_desktop();
+                }
+            } else if crate::platform::is_wayland() {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
@@ -318,9 +340,9 @@ impl App {
                 );
             }
 
-            if !self.hotkeys.problems.is_empty() {
+            if !self.hotkeys.problems.is_empty() || desktop.problem.is_some() {
                 ui.add_space(8.0);
-                for problem in &self.hotkeys.problems {
+                for problem in self.hotkeys.problems.iter().chain(&desktop.problem) {
                     ui.label(
                         RichText::new(format!("• {problem}"))
                             .color(palette.danger)

@@ -215,7 +215,12 @@ impl App {
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         let palette = self.palette();
         let folder = self.config.folder.clone();
-        let shortcut = self.config.hotkeys.region.clone();
+        let desktop = self.hotkeys.desktop_state();
+        let shortcut = if desktop.active {
+            desktop.trigger("region").unwrap_or_default().to_string()
+        } else {
+            self.config.hotkeys.region.clone()
+        };
         ui.vertical_centered(|ui| {
             ui.add_space(72.0);
             ui.label(

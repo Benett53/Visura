@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+New:
+
+- Wayland: global shortcuts work everywhere where the desktop has the shortcut
+  portal, such as KDE Plasma. The keys come from the settings; the desktop may
+  ask to confirm them.
+
 ## 0.5.3
 
 Fixed:

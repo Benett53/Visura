@@ -27,9 +27,11 @@ use x11rb::rust_connection::RustConnection;
 use super::{Image, LocalTime, Rect, Request, WindowInfo};
 
 mod kwin;
+mod portal;
 mod wayland;
 mod xdnd;
 
+pub use portal::DesktopShortcuts;
 pub use xdnd::set_main_window;
 
 // ------------------------------------------------------------- connection ----
@@ -1254,6 +1256,8 @@ pub fn install() -> Result<String, String> {
 pub fn uninstall() -> Result<String, String> {
     let paths = install_paths()?;
     let _ = set_autostart(false);
+    // Before the menu entry goes: the portal wants it to know who is asking.
+    portal::forget_shortcuts();
     let mut removed = Vec::new();
     for path in [&paths.desktop_entry, &paths.icon, &paths.binary] {
         match std::fs::remove_file(path) {

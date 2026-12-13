@@ -3,14 +3,21 @@
 //! A shortcut is stored as text such as `Ctrl+Shift+PrintScreen`, so the
 //! config file stays readable and a shortcut can be set without running the
 //! program. An empty string means the action has no shortcut at all.
+//!
+//! On Windows and X11 the keys are grabbed here. On Wayland a grab only works
+//! while an X11 window has the keyboard, so the desktop is asked to hold the
+//! shortcuts where it offers to (`platform::DesktopShortcuts`); the grab stays
+//! as the fallback.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager};
 
 use crate::config::Hotkeys;
+use crate::platform::{DesktopShortcut, DesktopShortcutState, DesktopShortcuts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -20,6 +27,33 @@ pub enum Action {
 }
 
 impl Action {
+    const ALL: [Action; 3] = [Action::Region, Action::Window, Action::Fullscreen];
+
+    /// The name the desktop files the shortcut under.
+    pub fn id(self) -> &'static str {
+        match self {
+            Action::Region => "region",
+            Action::Window => "window",
+            Action::Fullscreen => "screen",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Action::Region => "Capture region",
+            Action::Window => "Capture window",
+            Action::Fullscreen => "Capture screen",
+        }
+    }
+
+    fn keys(self, keys: &Hotkeys) -> &str {
+        match self {
+            Action::Region => &keys.region,
+            Action::Window => &keys.window,
+            Action::Fullscreen => &keys.fullscreen,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Action::Region => "Region",
@@ -334,6 +368,14 @@ pub struct Manager {
     bound: Arc<Mutex<HashMap<u32, Action>>>,
     pending: Arc<Mutex<Vec<Action>>>,
     registered: Vec<HotKey>,
+    /// The desktop's side on Wayland.
+    desktop: Option<DesktopShortcuts>,
+    /// Set while a shortcut is recorded, so a press does not take a shot.
+    muted: Arc<AtomicBool>,
+    /// What `apply` was last given.
+    keys: Hotkeys,
+    /// Whether that `apply` grabbed the keys itself.
+    grabbing: bool,
     /// Shortcuts the system refused, with the reason. Shown in the settings.
     pub problems: Vec<String>,
 }
@@ -352,6 +394,7 @@ impl Manager {
         {
             let bound = bound.clone();
             let pending = pending.clone();
+            let ctx = ctx.clone();
             GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
                 // Press and release both arrive; only the press should fire.
                 if event.state != global_hotkey::HotKeyState::Pressed {
@@ -370,11 +413,36 @@ impl Manager {
             }));
         }
 
+        let muted = Arc::new(AtomicBool::new(false));
+        let desktop = {
+            let pending = pending.clone();
+            let muted = muted.clone();
+            let wake = ctx.clone();
+            DesktopShortcuts::new(
+                move || wake.request_repaint(),
+                move |id| {
+                    let action = Action::ALL.into_iter().find(|a| a.id() == id);
+                    if let Some(action) = action
+                        && !muted.load(Ordering::Relaxed)
+                    {
+                        if let Ok(mut queue) = pending.lock() {
+                            queue.push(action);
+                        }
+                        ctx.request_repaint();
+                    }
+                },
+            )
+        };
+
         Self {
             inner,
             bound,
             pending,
             registered: Vec::new(),
+            desktop,
+            muted,
+            keys: Hotkeys::default(),
+            grabbing: false,
             problems,
         }
     }
@@ -382,12 +450,10 @@ impl Manager {
     /// Replace every registration. Called at startup and whenever the settings
     /// change, so there is one code path and no half applied state.
     pub fn apply(&mut self, keys: &Hotkeys) {
-        let Some(manager) = &self.inner else {
-            return;
-        };
-        for hotkey in self.registered.drain(..) {
-            let _ = manager.unregister(hotkey);
-        }
+        self.release();
+        self.keys = keys.clone();
+        self.muted.store(false, Ordering::Relaxed);
+        self.grabbing = !self.desktop.as_ref().is_some_and(|d| d.is_active());
         let mut bound = match self.bound.lock() {
             Ok(bound) => bound,
             Err(_) => return,
@@ -395,11 +461,9 @@ impl Manager {
         bound.clear();
         self.problems.clear();
 
-        for (action, shortcut) in [
-            (Action::Region, &keys.region),
-            (Action::Window, &keys.window),
-            (Action::Fullscreen, &keys.fullscreen),
-        ] {
+        let mut wanted = Vec::new();
+        for action in Action::ALL {
+            let shortcut = action.keys(keys);
             if shortcut.is_empty() {
                 continue;
             }
@@ -414,25 +478,47 @@ impl Manager {
                         first.label()
                     ));
                 }
-                Ok(hotkey) => match manager.register(hotkey) {
-                    Ok(()) => {
-                        bound.insert(hotkey.id(), action);
-                        self.registered.push(hotkey);
+                Ok(hotkey) => {
+                    wanted.push(DesktopShortcut {
+                        id: action.id(),
+                        description: action.description(),
+                        keys: shortcut.to_string(),
+                    });
+                    bound.insert(hotkey.id(), action);
+                    if let Some(manager) = &self.inner
+                        && self.grabbing
+                    {
+                        match manager.register(hotkey) {
+                            Ok(()) => self.registered.push(hotkey),
+                            Err(e) => {
+                                bound.remove(&hotkey.id());
+                                self.problems.push(format!(
+                                    "{} ({shortcut}) is taken by another program: {e}",
+                                    action.label()
+                                ));
+                            }
+                        }
                     }
-                    Err(e) => self.problems.push(format!(
-                        "{} ({shortcut}) is taken by another program: {e}",
-                        action.label()
-                    )),
-                },
+                }
                 Err(e) => self
                     .problems
                     .push(format!("{} ({shortcut}): {e}", action.label())),
             }
         }
+        if let Some(desktop) = &self.desktop {
+            desktop.apply(wanted);
+        }
     }
 
-    /// Take everything the handler collected since the last call.
-    pub fn poll(&self) -> Vec<Action> {
+    /// Take everything the handlers collected since the last call.
+    pub fn poll(&mut self) -> Vec<Action> {
+        // The desktop answers whenever the user does; our own grab goes once
+        // it holds the keys and comes back if it lets go of them.
+        let held = self.desktop.as_ref().is_some_and(|d| d.is_active());
+        if held == self.grabbing && !self.muted.load(Ordering::Relaxed) {
+            let keys = self.keys.clone();
+            self.apply(&keys);
+        }
         match self.pending.lock() {
             Ok(mut queue) => std::mem::take(&mut *queue),
             Err(_) => Vec::new(),
@@ -440,16 +526,35 @@ impl Manager {
     }
 
     /// Stop listening, so a shortcut being recorded is not swallowed by the
-    /// registration that is about to be replaced.
+    /// registration that is about to be replaced. The desktop keeps its keys;
+    /// presses are ignored meanwhile.
     pub fn suspend(&mut self) {
+        self.muted.store(true, Ordering::Relaxed);
+        self.release();
+        if let Ok(mut bound) = self.bound.lock() {
+            bound.clear();
+        }
+    }
+
+    /// Give back our own key grabs.
+    fn release(&mut self) {
         let Some(manager) = &self.inner else {
             return;
         };
         for hotkey in self.registered.drain(..) {
             let _ = manager.unregister(hotkey);
         }
-        if let Ok(mut bound) = self.bound.lock() {
-            bound.clear();
+    }
+
+    /// What the desktop holds; empty where it holds nothing.
+    pub fn desktop_state(&self) -> DesktopShortcutState {
+        self.desktop.as_ref().map(|d| d.state()).unwrap_or_default()
+    }
+
+    /// Open the desktop's own dialog for the shortcuts it holds.
+    pub fn configure_on_desktop(&self) {
+        if let Some(desktop) = &self.desktop {
+            desktop.configure();
         }
     }
 }

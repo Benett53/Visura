@@ -222,6 +222,40 @@ impl Request {
     }
 }
 
+/// A global shortcut the desktop is asked to hold for us.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
+pub struct DesktopShortcut {
+    /// Stays the same between runs; the desktop files the key under it.
+    pub id: &'static str,
+    pub description: &'static str,
+    /// The keys from our settings, only a proposal to the desktop.
+    pub keys: String,
+}
+
+/// What the desktop says about the shortcuts it holds.
+#[derive(Clone, Debug, Default)]
+pub struct DesktopShortcutState {
+    /// The desktop holds the shortcuts and our own key grab is not needed.
+    pub active: bool,
+    /// The desktop can open its own dialog for them.
+    pub can_configure: bool,
+    /// The key each id is really bound to, in the desktop's words; empty when
+    /// it has none.
+    pub triggers: Vec<(String, String)>,
+    pub problem: Option<String>,
+}
+
+impl DesktopShortcutState {
+    /// The key behind `id`, when the desktop has given it one.
+    pub fn trigger(&self, id: &str) -> Option<&str> {
+        self.triggers
+            .iter()
+            .find(|(bound, trigger)| bound == id && !trigger.is_empty())
+            .map(|(_, trigger)| trigger.as_str())
+    }
+}
+
 /// Fall back to a sensible picture folder when the configuration is empty.
 pub fn default_screenshot_dir() -> PathBuf {
     pictures_dir().join("Visura")

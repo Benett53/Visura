@@ -513,6 +513,35 @@ const OVERLAY_SUBCLASS_ID: usize = 0x5649_5355;
 /// `App::cover_screen`.
 pub const OVERLAY_OVERSCAN: i32 = 1;
 
+/// Shortcuts held by the desktop are a Wayland matter. Windows registers its
+/// own, so there is never a value of this type.
+pub enum DesktopShortcuts {}
+
+impl DesktopShortcuts {
+    pub fn new(
+        _wake: impl Fn() + Send + Sync + 'static,
+        _activated: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Option<Self> {
+        None
+    }
+
+    pub fn apply(&self, _shortcuts: Vec<super::DesktopShortcut>) {
+        match *self {}
+    }
+
+    pub fn configure(&self) {
+        match *self {}
+    }
+
+    pub fn is_active(&self) -> bool {
+        match *self {}
+    }
+
+    pub fn state(&self) -> super::DesktopShortcutState {
+        match *self {}
+    }
+}
+
 /// Only a Linux question; Windows has one desktop protocol.
 pub fn is_wayland() -> bool {
     false
