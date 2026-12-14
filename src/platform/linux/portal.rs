@@ -22,11 +22,9 @@ use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{MatchRule, message};
 
-use super::super::{DesktopShortcut, DesktopShortcutState};
-
-/// The basename of the menu entry `--install` writes; the portal files the
-/// shortcuts under it.
-const APP_ID: &str = "visura";
+// `APP_ID` is the basename of the menu entry `--install` writes; the portal
+// files the shortcuts under it.
+use super::super::{APP_ID, DesktopShortcut, DesktopShortcutState};
 
 const SERVICE: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -130,8 +128,9 @@ impl DesktopShortcuts {
     }
 }
 
-/// Test instances run beside the installed one and share its name on the
-/// portal; this keeps them from touching its shortcuts.
+/// Leave the desktop's shortcuts alone altogether. Debug builds have their own
+/// name on the portal; a release build run for testing shares the installed
+/// one's and needs this.
 fn disabled() -> bool {
     std::env::var_os("VISURA_NO_PORTAL").is_some_and(|v| !v.is_empty())
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Debug and test builds use their own names (`visura-dev`) for configuration, cache, screenshot folder, running-instance slot, autostart, menu entry and desktop shortcuts, and do not update themselves. Release builds are unchanged.
+
 ## 0.6.0
 
 New:

@@ -10,6 +10,7 @@
 //! needs. Window outlines come from the compositor where it answers, see
 //! `wayland`.
 
+use super::{APP_ID, APP_NAME};
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -1074,7 +1075,7 @@ pub fn config_dir() -> PathBuf {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(".config")
         })
-        .join("visura")
+        .join(APP_ID)
 }
 
 pub fn cache_dir() -> PathBuf {
@@ -1086,7 +1087,7 @@ pub fn cache_dir() -> PathBuf {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(".cache")
         })
-        .join("visura")
+        .join(APP_ID)
 }
 
 // ---------------------------------------------------------------- memory ----
@@ -1124,7 +1125,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
         .parent()
         .map(|p| p.join("autostart"))
         .ok_or("no config directory")?;
-    let file = dir.join("visura.desktop");
+    let file = dir.join(format!("{APP_ID}.desktop"));
     if !enabled {
         let _ = std::fs::remove_file(&file);
         return Ok(());
@@ -1132,7 +1133,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=Visura\nExec={} --background\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec={} --background\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
         desktop_exec_quote(&exe.to_string_lossy())
     );
     std::fs::write(&file, entry).map_err(|e| e.to_string())
@@ -1173,9 +1174,9 @@ fn install_paths() -> Result<InstallPaths, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/share"));
     Ok(InstallPaths {
-        binary: home.join(".local/bin/visura"),
-        desktop_entry: data.join("applications/visura.desktop"),
-        icon: data.join("icons/hicolor/256x256/apps/visura.png"),
+        binary: home.join(".local/bin").join(APP_ID),
+        desktop_entry: data.join(format!("applications/{APP_ID}.desktop")),
+        icon: data.join(format!("icons/hicolor/256x256/apps/{APP_ID}.png")),
     })
 }
 
@@ -1187,10 +1188,10 @@ fn desktop_entry(binary: &str) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Visura\n\
+         Name={APP_NAME}\n\
          Comment=Take screenshots\n\
          Exec={exec}\n\
-         Icon=visura\n\
+         Icon={APP_ID}\n\
          Terminal=false\n\
          Categories=Utility;\n\
          StartupWMClass=visura\n\
@@ -1281,11 +1282,11 @@ pub fn uninstall() -> Result<String, String> {
 /// from starting at all.
 fn socket_path() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join("visura.sock"),
+        Some(dir) => PathBuf::from(dir).join(format!("{APP_ID}.sock")),
         None => {
             // SAFETY: getuid cannot fail and has no preconditions.
             let uid = unsafe { libc::getuid() };
-            std::env::temp_dir().join(format!("visura-{uid}.sock"))
+            std::env::temp_dir().join(format!("{APP_ID}-{uid}.sock"))
         }
     }
 }
@@ -1382,7 +1383,8 @@ mod tests {
     #[test]
     fn the_menu_entry_offers_the_three_captures() {
         let entry = desktop_entry("/home/a b/.local/bin/visura");
-        assert!(entry.starts_with("[Desktop Entry]\nType=Application\nName=Visura\n"));
+        assert!(entry.starts_with("[Desktop Entry]\nType=Application\nName=Visura-dev\n"));
+        assert!(entry.contains("\nIcon=visura-dev\n"));
         assert!(entry.contains("\nExec=\"/home/a b/.local/bin/visura\"\n"));
         assert!(entry.contains("\nActions=region;window;screen;\n"));
         for mode in ["region", "window", "screen"] {

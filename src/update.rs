@@ -421,6 +421,11 @@ fn download_and_install(
     restart: bool,
     progress: impl Fn(u64, Option<u64>),
 ) -> Result<()> {
+    // A release put in place of a debug build would take over the installed
+    // copy's names.
+    if crate::platform::DEV_BUILD {
+        return Err("debug builds do not update themselves".into());
+    }
     let plan = plan()?;
     let asset = release
         .asset(plan.asset)

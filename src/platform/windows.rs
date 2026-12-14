@@ -58,7 +58,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HRESULT, PCWSTR, PWSTR, implement};
 
-use super::{Image, LocalTime, Rect, Request, WindowInfo};
+use super::{APP_NAME, DEV_BUILD, Image, LocalTime, Rect, Request, WindowInfo};
 
 fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
@@ -947,14 +947,14 @@ pub fn config_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("Visura")
+        .join(APP_NAME)
 }
 
 pub fn cache_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(config_dir)
-        .join("Visura")
+        .join(APP_NAME)
         .join("cache")
 }
 
@@ -976,7 +976,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
         .ok()
         .map_err(|e| format!("registry: {e}"))?;
 
-        let name = wide("Visura");
+        let name = wide(APP_NAME);
         let result = if enabled {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let value = wide(format!("\"{}\" --background", exe.display()));
@@ -992,14 +992,18 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 
 // -------------------------------------------------------- single instance ----
 
-const MUTEX_NAME: &str = "Local\\VisuraSingleInstance";
+const MUTEX_NAME: &str = if DEV_BUILD {
+    "Local\\Visura-devSingleInstance"
+} else {
+    "Local\\VisuraSingleInstance"
+};
 
 /// One named event per request; an event carries no data, only that it fired.
 /// The name for showing the window predates the others and is kept as it was.
 fn event_name(request: Request) -> String {
     match request {
-        Request::Show => "Local\\VisuraShowWindow".to_string(),
-        other => format!("Local\\VisuraRequest-{}", other.name()),
+        Request::Show => format!("Local\\{APP_NAME}ShowWindow"),
+        other => format!("Local\\{APP_NAME}Request-{}", other.name()),
     }
 }
 

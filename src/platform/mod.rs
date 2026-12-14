@@ -16,6 +16,17 @@ mod linux;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub use self::linux::*;
 
+/// Debug and test builds go by their own names. Configuration, cache, the
+/// single-instance slot, autostart, the menu entry and with it the desktop's
+/// shortcuts are all derived from these, so such a build never changes
+/// anything belonging to the installed copy.
+pub const DEV_BUILD: bool = cfg!(any(debug_assertions, test));
+/// Name of files, sockets and desktop ids.
+#[cfg_attr(windows, allow(dead_code))]
+pub const APP_ID: &str = if DEV_BUILD { "visura-dev" } else { "visura" };
+/// Name the user sees, also of folders and registry values.
+pub const APP_NAME: &str = if DEV_BUILD { "Visura-dev" } else { "Visura" };
+
 /// A rectangle in physical screen pixels. The origin is the top left of the
 /// virtual desktop, which can be negative on multi monitor setups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -258,7 +269,7 @@ impl DesktopShortcutState {
 
 /// Fall back to a sensible picture folder when the configuration is empty.
 pub fn default_screenshot_dir() -> PathBuf {
-    pictures_dir().join("Visura")
+    pictures_dir().join(APP_NAME)
 }
 
 #[cfg(test)]

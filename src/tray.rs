@@ -64,7 +64,7 @@ mod unix_tray {
 
     impl ksni::Tray for Item {
         fn id(&self) -> String {
-            "visura".into()
+            crate::platform::APP_ID.into()
         }
 
         fn title(&self) -> String {
