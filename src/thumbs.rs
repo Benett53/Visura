@@ -24,6 +24,7 @@ struct Job {
 }
 
 struct Done {
+    key: u64,
     path: PathBuf,
     image: Option<egui::ColorImage>,
 }
@@ -31,10 +32,10 @@ struct Done {
 pub struct Thumbs {
     jobs: Sender<Job>,
     done: Receiver<Done>,
-    ready: HashMap<PathBuf, egui::TextureHandle>,
+    ready: HashMap<PathBuf, (u64, egui::TextureHandle)>,
     /// Files that failed to decode, so they are not retried on every frame.
-    broken: HashSet<PathBuf>,
-    pending: HashSet<PathBuf>,
+    broken: HashMap<PathBuf, u64>,
+    pending: HashMap<PathBuf, u64>,
     order: VecDeque<PathBuf>,
 }
 
@@ -64,6 +65,7 @@ impl Thumbs {
                         if done_tx
                             .send(Done {
                                 path: job.path,
+                                key: job.key,
                                 image,
                             })
                             .is_err()
@@ -79,8 +81,8 @@ impl Thumbs {
             jobs: job_tx,
             done: done_rx,
             ready: HashMap::new(),
-            broken: HashSet::new(),
-            pending: HashSet::new(),
+            broken: HashMap::new(),
+            pending: HashMap::new(),
             order: VecDeque::new(),
         }
     }
@@ -90,6 +92,9 @@ impl Thumbs {
     pub fn collect(&mut self, ctx: &egui::Context) -> bool {
         let mut changed = false;
         while let Ok(done) = self.done.try_recv() {
+            if self.pending.get(&done.path) != Some(&done.key) {
+                continue;
+            }
             self.pending.remove(&done.path);
             match done.image {
                 Some(image) => {
@@ -99,11 +104,11 @@ impl Thumbs {
                         egui::TextureOptions::LINEAR,
                     );
                     self.order.push_back(done.path.clone());
-                    self.ready.insert(done.path, handle);
+                    self.ready.insert(done.path, (done.key, handle));
                     changed = true;
                 }
                 None => {
-                    self.broken.insert(done.path);
+                    self.broken.insert(done.path, done.key);
                 }
             }
         }
@@ -123,23 +128,38 @@ impl Thumbs {
         modified: SystemTime,
         bytes: u64,
     ) -> Option<&egui::TextureHandle> {
-        if self.broken.contains(path) {
+        let key = cache_key(path, modified, bytes);
+        if self.broken.get(path) == Some(&key) || self.pending.get(path) == Some(&key) {
             return None;
         }
-        if !self.ready.contains_key(path) && self.pending.insert(path.to_path_buf()) {
-            let _ = self.jobs.send(Job {
-                path: path.to_path_buf(),
-                key: cache_key(path, modified, bytes),
-            });
+        if self
+            .ready
+            .get(path)
+            .is_some_and(|(version, _)| *version == key)
+        {
+            return self.ready.get(path).map(|(_, handle)| handle);
         }
-        self.ready.get(path)
+        self.forget(path);
+        if self
+            .jobs
+            .send(Job {
+                path: path.to_path_buf(),
+                key,
+            })
+            .is_ok()
+        {
+            self.pending.insert(path.to_path_buf(), key);
+        }
+        None
     }
 
     /// Forget a file, so a replaced or deleted shot does not linger.
     pub fn forget(&mut self, path: &Path) {
-        self.ready.remove(path);
+        self.pending.remove(path);
+        if self.ready.remove(path).is_some() {
+            self.order.retain(|p| p != path);
+        }
         self.broken.remove(path);
-        self.order.retain(|p| p != path);
     }
 
     pub fn is_busy(&self) -> bool {
@@ -158,11 +178,11 @@ fn cache_key(path: &Path, modified: SystemTime, bytes: u64) -> u64 {
         }
     };
     eat(path.to_string_lossy().as_bytes());
-    let secs = modified
+    let nanos = modified
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
-    eat(&secs.to_le_bytes());
+    eat(&nanos.to_le_bytes());
     eat(&bytes.to_le_bytes());
     hash
 }
@@ -256,6 +276,42 @@ mod tests {
         assert_ne!(a, cache_key(Path::new("/a.png"), later, 10));
         assert_ne!(a, cache_key(Path::new("/a.png"), now, 11));
         assert_eq!(a, cache_key(Path::new("/a.png"), now, 10));
+    }
+
+    #[test]
+    fn replacing_an_image_invalidates_ready_pending_and_failed_versions() {
+        let mut thumbs = Thumbs::new();
+        let (jobs, queue) = channel();
+        let (results, done) = channel();
+        thumbs.jobs = jobs;
+        thumbs.done = done;
+        let ctx = egui::Context::default();
+        let path = Path::new("shot.png");
+        let time = |ns| SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(ns);
+        let finish = |job: Job, ok: bool| {
+            results
+                .send(Done {
+                    path: job.path,
+                    key: job.key,
+                    image: ok.then(|| egui::ColorImage::filled([1, 1], egui::Color32::WHITE)),
+                })
+                .unwrap()
+        };
+        assert!(thumbs.get(path, time(1), 5).is_none());
+        finish(queue.try_recv().unwrap(), true);
+        assert!(thumbs.collect(&ctx));
+        assert!(thumbs.get(path, time(1), 5).is_some());
+        assert!(thumbs.get(path, time(2), 5).is_none());
+        assert!(thumbs.get(path, time(3), 5).is_none());
+        finish(queue.try_recv().unwrap(), true);
+        assert!(!thumbs.collect(&ctx));
+        assert!(thumbs.is_busy());
+        finish(queue.try_recv().unwrap(), false);
+        thumbs.collect(&ctx);
+        assert!(thumbs.get(path, time(3), 5).is_none());
+        assert!(queue.try_recv().is_err());
+        assert!(thumbs.get(path, time(3), 6).is_none());
+        assert!(queue.try_recv().is_ok());
     }
 
     #[test]

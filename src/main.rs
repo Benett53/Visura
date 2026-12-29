@@ -25,6 +25,8 @@ use std::sync::Mutex;
 /// the claim alive between `main` and `App::new`.
 pub static INSTANCE: Mutex<Option<platform::InstanceGuard>> = Mutex::new(None);
 
+const INITIAL_SIZE: [f32; 2] = [1000.0, 700.0];
+
 const HELP: &str = "\
 Visura - screenshots for Windows and Linux
 
@@ -147,7 +149,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Visura")
-            .with_inner_size([1000.0, 700.0])
+            .with_inner_size(INITIAL_SIZE)
             .with_min_inner_size([620.0, 420.0])
             .with_visible(!start_hidden)
             .with_icon(icon::window_icon().unwrap_or_default()),

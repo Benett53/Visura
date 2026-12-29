@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.6.1
+
+- Restore the window size after a region capture on KDE Plasma and on background startup.
+- Check file ages again before moving old screenshots to the recycle bin.
+- Skip symbolic links when removing empty folders.
+- Refresh thumbnails when images change at the same path.
 
 - Debug and test builds use their own names (`visura-dev`) for configuration, cache, screenshot folder, running-instance slot, autostart, menu entry and desktop shortcuts, and do not update themselves. Release builds are unchanged.
 

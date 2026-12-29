@@ -310,10 +310,10 @@ fn keycode_for(d: &Display, keysym: u32) -> Option<u8> {
 pub struct Placement;
 
 /// Where KWin had the window frame before the overlay took it over.
-static SAVED_FRAME: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+static SAVED_FRAME: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
 
 /// There is no placement to save on X11, but under KDE the exact frame
-/// position is noted here so that `place_own_window` can put it back.
+/// geometry is noted here so that `place_own_window` can put it back.
 pub fn save_window_placement() -> Option<Placement> {
     let frame = if wayland::is_kde() {
         kwin::own_frame()
@@ -388,10 +388,10 @@ pub fn raise_own_window() {
 /// own thread. Returns false when there is nothing to restore (another
 /// desktop, or the window was not on screen).
 pub fn place_own_window() -> bool {
-    let Some((x, y)) = SAVED_FRAME.lock().ok().and_then(|saved| *saved) else {
+    let Some(frame) = SAVED_FRAME.lock().ok().and_then(|saved| *saved) else {
         return false;
     };
-    std::thread::spawn(move || kwin::place_window(x, y));
+    std::thread::spawn(move || kwin::place_window(frame));
     true
 }
 

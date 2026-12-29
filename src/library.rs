@@ -67,7 +67,7 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<Shot>) {
             subdirs.push(path);
             continue;
         }
-        if !has_image_extension(&path) {
+        if !meta.is_file() || !has_image_extension(&path) {
             continue;
         }
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -115,15 +115,28 @@ pub fn older_than(shots: &[Shot], now: SystemTime, days: u32) -> Vec<PathBuf> {
     if days == 0 {
         return Vec::new();
     }
-    let age = std::time::Duration::from_secs(u64::from(days) * 24 * 60 * 60);
-    let Some(cutoff) = now.checked_sub(age) else {
-        return Vec::new();
-    };
     shots
         .iter()
-        .filter(|shot| shot.modified < cutoff)
-        .map(|shot| shot.path.clone())
+        .filter(|shot| expired(shot.modified, now, days))
+        .map(|shot| &shot.path)
+        .filter(|path| {
+            // The library snapshot may predate an external edit or replacement.
+            std::fs::symlink_metadata(path).is_ok_and(|meta| {
+                meta.is_file()
+                    && meta
+                        .modified()
+                        .is_ok_and(|modified| expired(modified, now, days))
+            })
+        })
+        .cloned()
         .collect()
+}
+
+fn expired(modified: SystemTime, now: SystemTime, days: u32) -> bool {
+    days != 0
+        && now
+            .duration_since(modified)
+            .is_ok_and(|age| age > std::time::Duration::from_secs(u64::from(days) * 86_400))
 }
 
 /// Replace `path` with `bytes` without ever leaving a half written file.
@@ -168,7 +181,7 @@ pub fn prune_empty_dirs(root: &Path) {
         let mut empty = true;
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 if !walk(&path, depth + 1, root) {
                     empty = false;
                 }
@@ -237,16 +250,45 @@ mod tests {
     #[test]
     fn only_shots_past_the_limit_expire() {
         let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100 * 86_400);
-        let shot = |name: &str, days_old: u64| Shot {
-            path: PathBuf::from(name),
-            name: name.to_string(),
-            modified: now - std::time::Duration::from_secs(days_old * 86_400),
-            taken: time(2026, 1, 1),
-            bytes: 1,
-        };
-        let shots = [shot("new", 1), shot("edge", 30), shot("old", 31)];
-        assert_eq!(older_than(&shots, now, 30), vec![PathBuf::from("old")]);
-        assert!(older_than(&shots, now, 0).is_empty());
+        let days = |n| now - std::time::Duration::from_secs(n * 86_400u64);
+        assert!(!expired(days(1), now, 30));
+        assert!(!expired(days(30), now, 30));
+        assert!(expired(days(31), now, 30));
+        assert!(!expired(days(31), now, 0));
+    }
+
+    #[test]
+    fn retention_rechecks_old_files_before_trashing() {
+        let dir = std::env::temp_dir().join(format!("visura-age-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86400))
+            .unwrap();
+        let shots = scan(&dir);
+        let now = SystemTime::now();
+        assert_eq!(older_than(&shots, now, 1), vec![file.clone()]);
+        write_replacing(&file, b"new").unwrap();
+        assert!(older_than(&shots, now, 1).is_empty());
+        std::fs::remove_file(file).unwrap();
+        assert!(older_than(&shots, now, 1).is_empty());
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pruning_does_not_follow_links() {
+        let dir = std::env::temp_dir().join(format!("visura-links-{}", std::process::id()));
+        let root = dir.join("library");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::create_dir_all(outside.join("keep")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        prune_empty_dirs(&root);
+        assert!(outside.join("keep").is_dir());
+        assert!(!root.join("empty").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

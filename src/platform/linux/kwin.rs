@@ -23,7 +23,7 @@ use std::time::Duration;
 use zbus::blocking::Connection;
 use zbus::zvariant::{Fd, OwnedValue, Value};
 
-use super::Image;
+use super::{Image, Rect};
 
 /// QImage pixel formats KWin may answer with, as their enum values.
 mod format {
@@ -234,13 +234,19 @@ pub fn window_report() -> Option<String> {
 /// Where KWin has our main window's frame, even while it is minimised. The
 /// toolkit reports the position of the content instead, which is off by the
 /// border and the title bar.
-pub fn own_frame() -> Option<(i32, i32)> {
+pub fn own_frame() -> Option<Rect> {
     let script = FRAME_SCRIPT.replace("@PID@", &std::process::id().to_string());
     let json: serde_json::Value = serde_json::from_str(&report("frame", &script)?).ok()?;
-    Some((json["x"].as_i64()? as i32, json["y"].as_i64()? as i32))
+    let frame = Rect::new(
+        json["x"].as_i64()? as i32,
+        json["y"].as_i64()? as i32,
+        json["width"].as_i64()? as i32,
+        json["height"].as_i64()? as i32,
+    );
+    (!frame.is_empty()).then_some(frame)
 }
 
-/// Runs inside KWin and answers with the frame position of our main window.
+/// Runs inside KWin and answers with the frame geometry of our main window.
 const FRAME_SCRIPT: &str = r#"(function () {
     var list = workspace.stackingOrder;
     for (var i = 0; i < list.length; i++) {
@@ -248,7 +254,8 @@ const FRAME_SCRIPT: &str = r#"(function () {
         if (w.pid == @PID@ && w.caption == "Visura" && !w.fullScreen) {
             var g = w.frameGeometry;
             callDBus("@SERVICE@", "@PATH@", "@INTERFACE@", "Report",
-                JSON.stringify({ x: Math.round(g.x), y: Math.round(g.y) }));
+                JSON.stringify({ x: Math.round(g.x), y: Math.round(g.y),
+                    width: Math.round(g.width), height: Math.round(g.height) }));
             return;
         }
     }
@@ -394,7 +401,7 @@ fn run_script(name: &str, source: &str) {
     let _ = std::fs::remove_file(&file);
 }
 
-/// Runs inside KWin: moves our main window, keeping its size. KWin does this
+/// Runs inside KWin: restores the entire pre-capture frame. KWin does this
 /// exactly and also for a minimised window, which the window toolkit cannot
 /// place without the offset of the title bar creeping in.
 const PLACE_SCRIPT: &str = r#"(function () {
@@ -402,21 +409,22 @@ const PLACE_SCRIPT: &str = r#"(function () {
     for (var i = 0; i < list.length; i++) {
         var w = list[i];
         if (w.pid == @PID@ && w.caption == "Visura" && !w.fullScreen) {
-            var g = w.frameGeometry;
-            w.frameGeometry = { x: @X@, y: @Y@, width: g.width, height: g.height };
+            w.frameGeometry = { x: @X@, y: @Y@, width: @WIDTH@, height: @HEIGHT@ };
             return;
         }
     }
 })();
 "#;
 
-/// Put our main window's frame at `x`, `y` (desktop coordinates). Waits a
+/// Put our main window's frame back (desktop coordinates). Waits a
 /// moment first so that the window has finished leaving the overlay.
-pub fn place_window(x: i32, y: i32) {
+pub fn place_window(frame: Rect) {
     let script = PLACE_SCRIPT
         .replace("@PID@", &std::process::id().to_string())
-        .replace("@X@", &x.to_string())
-        .replace("@Y@", &y.to_string());
+        .replace("@X@", &frame.x.to_string())
+        .replace("@Y@", &frame.y.to_string())
+        .replace("@WIDTH@", &frame.w.to_string())
+        .replace("@HEIGHT@", &frame.h.to_string());
     // The script skips a window that is still full screen, so it is run twice:
     // once soon, and once more in case the first came too early.
     std::thread::sleep(Duration::from_millis(80));

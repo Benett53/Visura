@@ -625,9 +625,10 @@ impl App {
     /// place a framed window a little off when decorations come back in the
     /// same pass, so `settle_geometry` checks the result and nudges it.
     fn restore_geometry(&mut self, ctx: &egui::Context) {
-        let Some((position, size)) = self.last_geometry else {
-            return;
-        };
+        // A cold --shot region can start before the first normal UI frame.
+        let size = self
+            .last_geometry
+            .map_or(crate::INITIAL_SIZE.into(), |(_, size)| size);
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         // KWin knows where the frame was and places it exactly. Moving it here
         // as well would only add a jump, and the toolkit's idea of the
@@ -636,6 +637,9 @@ impl App {
         if platform::place_own_window() {
             return;
         }
+        let Some((position, _)) = self.last_geometry else {
+            return;
+        };
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
         self.geometry_fix = Some(GeometryFix {
             target: position,
@@ -1103,10 +1107,13 @@ impl eframe::App for App {
         // wherever the user last had it.
         // Not while a capture is in flight: the window is being moved and
         // hidden then, and remembering that would lose where it really lives.
-        if self.pending.is_none() && self.geometry_fix.is_none() {
+        if self.visible && !self.minimized && self.pending.is_none() && self.geometry_fix.is_none()
+        {
             ctx.input(|i| {
                 if let (Some(outer), Some(inner)) =
                     (i.viewport().outer_rect, i.viewport().inner_rect)
+                    && i.viewport().fullscreen != Some(true)
+                    && inner.is_positive()
                 {
                     self.last_geometry = Some((outer.min, inner.size()));
                 }
